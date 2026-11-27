@@ -2,6 +2,7 @@ import {
   BookOpen,
   FileSpreadsheet,
   Home,
+  Headphones,
   Languages,
   LogOut,
   Menu,
@@ -159,6 +160,12 @@ export function Sidebar({
         >
           <FileSpreadsheet size={18} />
           {(expanded || mobileOpen) && <span>真题题库</span>}
+        </button>
+
+        <button type="button" className={`nav-item ${currentView === "listening" ? "active" : ""}`}
+          title="听力生词本" onClick={() => { onNavigate("listening"); onCloseMobile(); }}>
+          <Headphones size={18} />
+          {(expanded || mobileOpen) && <span>听力生词本</span>}
         </button>
 
         {isAdmin && (

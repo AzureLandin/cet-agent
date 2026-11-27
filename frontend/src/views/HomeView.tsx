@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BookOpen,
   CalendarClock,
+  Headphones,
   Languages,
   PenTool,
   Send,
@@ -22,6 +23,7 @@ interface HomeViewProps {
   onStartModule: (module: ModuleType, initialPrompt?: string) => void;
   onStartQuestion: (question: QuestionPublic) => void;
   onOpenBank: () => void;
+  onOpenListening: () => void;
   onOpenSettings: () => void;
 }
 
@@ -30,6 +32,7 @@ export function HomeView({
   onStartModule,
   onStartQuestion,
   onOpenBank,
+  onOpenListening,
   onOpenSettings,
 }: HomeViewProps) {
   const isCoarsePointer = useMediaQuery("(pointer: coarse)");
@@ -151,7 +154,7 @@ export function HomeView({
         </div>
       </div>
 
-      {/* 3 M3 Module Cards */}
+      {/* Practice modules */}
       <div className="module-grid">
         <button
           type="button"
@@ -201,6 +204,15 @@ export function HomeView({
           </div>
         </button>
       </div>
+
+      <button type="button" className="module-card" onClick={onOpenListening}>
+        <span className="module-card-icon"><Headphones size={22} /></span>
+        <div className="module-card-body">
+          <span className="module-card-title">听力生词本</span>
+          <span className="module-card-desc">查找单词和短语，收藏听力中遇到的生词</span>
+        </div>
+        <ArrowRight size={16} />
+      </button>
 
       {/* Quick Start from Question Bank */}
       <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>

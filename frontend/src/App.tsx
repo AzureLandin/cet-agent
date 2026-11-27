@@ -18,6 +18,7 @@ import type {
 import { AdminStudioView } from "./views/AdminStudioView";
 import { AuthView } from "./views/AuthView";
 import { HomeView } from "./views/HomeView";
+import { ListeningView } from "./views/ListeningView";
 import { QuestionBankView } from "./views/QuestionBankView";
 import { SettingsView } from "./views/SettingsView";
 import { WorkspaceView } from "./views/WorkspaceView";
@@ -45,7 +46,17 @@ export function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [sessions, setSessions] = useState<GroupedSessions>(EMPTY_SESSIONS);
 
-  const [currentView, setCurrentView] = useState<AppView>("home");
+  const [currentView, setCurrentView] = useState<AppView>(() => location.hash === "#listening-practice" ? "listening" : "home");
+  useEffect(() => {
+    if (authChecked && !profile && currentView === "listening") {
+      setCurrentView("home");
+    }
+  }, [authChecked, profile, currentView]);
+  useEffect(() => {
+    if (currentView !== "listening" && location.hash === "#listening-practice") {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+  }, [currentView]);
   const [activeSession, setActiveSession] = useState<SessionDetail | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
@@ -241,6 +252,11 @@ export function App() {
   };
 
   const handleNavigate = (view: AppView) => {
+    if (view === "listening" && !profile) {
+      setPendingAction(() => () => setCurrentView("listening"));
+      setCurrentView("auth");
+      return;
+    }
     if (view === "admin" && profile?.role !== "admin") {
       addToast("仅管理员可访问真题管理", "error");
       return;
@@ -304,6 +320,8 @@ export function App() {
               onSessionUpdated={(updated) => setActiveSession(updated)}
               onToast={addToast}
             />
+          ) : currentView === "listening" && profile ? (
+            <ListeningView key={profile.username} username={profile.username} defaultLevel={profile.exam_level || "CET4"} onToast={addToast} />
           ) : currentView === "bank" ? (
             <QuestionBankView
               defaultExamLevel={profile?.exam_level}
@@ -326,6 +344,7 @@ export function App() {
               onStartModule={(m, p) => void handleStartModule(m, p)}
               onStartQuestion={(q) => void handleStartQuestion(q)}
               onOpenBank={() => setCurrentView("bank")}
+              onOpenListening={() => handleNavigate("listening")}
               onOpenSettings={() => setCurrentView("settings")}
             />
           )}

@@ -214,4 +214,4 @@ export interface AdminQuestionPayload {
   status?: string;
 }
 
-export type AppView = "home" | "chat" | "bank" | "admin" | "settings" | "auth";
+export type AppView = "home" | "chat" | "bank" | "listening" | "admin" | "settings" | "auth";

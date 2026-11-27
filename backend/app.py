@@ -7,11 +7,16 @@ from flask import Flask, abort, g, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 from auth import SESSION_COOKIE_NAME, auth_bp, cleanup_expired_auth_sessions, get_user_by_session
-from config import load_config
+from config import DEFAULT_AUDIO_DIR, DEFAULT_DICTIONARY_PATH, load_config
 from db import DB
+from listening import listening_bp
 from messages import messages_bp
 from questions import admin_bp, questions_bp
 from seed_questions import seed_sample_questions
+from services.audio_storage import LocalAudioStorage
+from services.dictionary import DictionaryService
+from services.listening_audio import ListeningAudioService
+from services.mimo_tts import MiMoTTSClient
 from services.mineru_client import MinerUClient
 from services.model_client import ModelClient
 from sessions import sessions_bp
@@ -64,6 +69,11 @@ def create_app():
         "messages",
         "auth_sessions",
         "practice_attempts",
+        "user_words",
+        "listening_materials",
+        "listening_exercises",
+        "listening_material_history",
+        "audio_assets",
     ]
     existing_tables = {
         next(iter(row.values()))
@@ -90,16 +100,30 @@ def create_app():
     _ensure_column(db, "users", "role", "TEXT NOT NULL DEFAULT 'student'")
     _ensure_column(db, "sessions", "active_question_id", "INTEGER REFERENCES questions(id) ON DELETE SET NULL")
     _ensure_column(db, "sessions", "draft_answer_json", "TEXT")
+    _ensure_column(db, "listening_material_history", "played_at", "TIMESTAMP DEFAULT NULL")
 
     seed_sample_questions(db)
 
     model_client = ModelClient(config["model"])
     mineru_client = MinerUClient(config.get("mineru", {}))
+    dictionary_service = DictionaryService(
+        config.get("dictionary", {}).get("path", DEFAULT_DICTIONARY_PATH)
+    )
+    audio_storage = LocalAudioStorage(
+        config.get("audio", {}).get("dir", DEFAULT_AUDIO_DIR)
+    )
+    mimo_tts_client = MiMoTTSClient(config.get("tts", {}))
+    listening_audio_service = ListeningAudioService(db, audio_storage, mimo_tts_client)
+    listening_audio_service.recover_stale_pending()
     admin_usernames = set(config.get("auth", {}).get("admin_usernames", []))
 
     app.extensions["db"] = db
     app.extensions["model_client"] = model_client
     app.extensions["mineru_client"] = mineru_client
+    app.extensions["dictionary_service"] = dictionary_service
+    app.extensions["audio_storage"] = audio_storage
+    app.extensions["mimo_tts_client"] = mimo_tts_client
+    app.extensions["listening_audio_service"] = listening_audio_service
     app.extensions["admin_usernames"] = admin_usernames
     auth_session_cleanup_probability = config.get("session", {}).get("auth_session_cleanup_probability", 0.01)
 
@@ -116,6 +140,10 @@ def create_app():
         g.db = db
         g.model_client = model_client
         g.mineru_client = mineru_client
+        g.dictionary_service = dictionary_service
+        g.audio_storage = audio_storage
+        g.mimo_tts_client = mimo_tts_client
+        g.listening_audio_service = listening_audio_service
         g.user_id = None
         g.role = None
 
@@ -156,6 +184,7 @@ def create_app():
     app.register_blueprint(messages_bp)
     app.register_blueprint(questions_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(listening_bp)
 
     @app.route("/health")
     def health():

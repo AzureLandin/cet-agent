@@ -1,6 +1,6 @@
 # CET Web Agent 后端接口文档
 
-> 框架：Flask 3.0 | 数据库：MySQL | 认证：Cookie Session | 流式：SSE
+> 框架：Flask 3.0 + Waitress | 数据库：SQLite 3 | 认证：Cookie Session | 流式：SSE
 
 ---
 
@@ -11,20 +11,21 @@
 启动前：
 
 1. 复制 `backend/.env.example` 为 `backend/.env`
-2. 填写数据库、模型、会话密钥等环境变量
+2. 填写 SQLite 路径、模型、会话密钥，以及可选的词库路径（`CET_DICTIONARY_PATH`）、音频目录（`CET_AUDIO_DIR`）与 MiMo TTS（`CET_MIMO_API_KEY`、`CET_MIMO_TTS_MODEL=mimo-v2.5-tts` 等）环境变量
+3. 首次使用听力生词本前运行 `python3 backend/scripts/build_ecdict.py` 构建只读词库索引
 
 当前不再依赖 `config.yaml` 或 `config.yaml.example` 作为运行时配置源。
 
 ### Docker Compose 启动
 
-如果使用三容器部署：
+如果使用双容器部署：
 
 1. 复制项目根目录 `.env.docker.example` 为 `.env`
-2. 填写数据库、模型、会话等环境变量
+2. 填写模型、会话及可选 MiMo TTS 环境变量，并在宿主机准备好 `data/dictionary/ecdict.sqlite`
 3. 在项目根目录执行 `docker compose up -d --build`
 
 部署后浏览器只需要访问前端入口：`http://localhost:8080`。
-前端静态资源由 nginx 提供，`/auth`、`/profile`、`/sessions`、`/health`、`/uploads` 会由 nginx 反向代理到后端容器。
+前端静态资源由 nginx 提供，`/auth`、`/profile`、`/sessions`、`/questions`、`/listening/`、`/admin`、`/health`、`/uploads` 会由 nginx 反向代理到后端容器；音频文件保存在非公开持久化卷 `backend_audio:/app/audio`，只能经鉴权接口访问。
 
 ---
 
@@ -42,6 +43,24 @@
 | 8 | `GET` | `/sessions` | 是 | `sessions.py:28` | 会话列表（按模块分组） |
 | 9 | `GET` | `/sessions/{id}` | 是 | `sessions.py:53` | 会话详情 + 历史消息 |
 | 10 | `POST` | `/sessions/{id}/messages` | 是 | `messages.py:54` | 发送消息（SSE 流式） |
+| 11 | `GET` | `/listening/terms` | 是 | `listening.py` | 听力词典前缀/精确检索 |
+| 12 | `GET` | `/listening/words` | 是 | `listening.py` | 获取当前用户生词本列表 |
+| 13 | `POST` | `/listening/words` | 是 | `listening.py` | 收藏生词（含词典命中与去重） |
+| 14 | `PATCH` | `/listening/words/{id}` | 是 | `listening.py` | 更新生词个人释义 |
+| 15 | `DELETE` | `/listening/words/{id}` | 是 | `listening.py` | 移除生词 |
+| 16 | `POST` | `/listening/words/{id}/ai-meaning` | 是 | `listening.py` | 为未收录词生成 AI 参考释义 |
+| 17 | `POST` | `/listening/exercises` | 是 | `listening.py` | 生成或复用听力练习（段落听写 / 例句精听） |
+| 18 | `GET` | `/listening/exercises/current` | 是 | `listening.py` | 获取当前进行中的听力练习 |
+| 19 | `POST` | `/listening/exercises/{id}/next` | 是 | `listening.py` | 同组词/难度/义项换题（优先未分配素材） |
+| 20 | `PATCH` | `/listening/exercises/{id}/draft` | 是 | `listening.py` | 保存听写草稿答案 |
+| 21 | `POST` | `/listening/exercises/{id}/check` | 是 | `listening.py` | 提交听写答案并逐空核对 |
+| 22 | `POST` | `/listening/exercises/{id}/reset` | 是 | `listening.py` | 清空作答与核对结果并重做同题 |
+| 23 | `POST` | `/listening/exercises/{id}/reveal/{item_id}` | 是 | `listening.py` | 逐句揭晓例句原文 |
+| 24 | `POST` | `/listening/exercises/{id}/audio` | 是 | `listening.py` | 按需合成或复用段落听写整段音频元数据 |
+| 25 | `GET` | `/listening/exercises/{id}/audio` | 是 | `listening.py` | 流式播放段落听写整段音频（按需合成并记录已听） |
+| 26 | `POST` | `/listening/exercises/{id}/items/{item_id}/audio` | 是 | `listening.py` | 按需合成或复用精听单句音频元数据 |
+| 27 | `GET` | `/listening/exercises/{id}/items/{item_id}/audio` | 是 | `listening.py` | 流式播放精听单句音频（不揭晓原文并记录已听） |
+| 28 | `POST` | `/listening/exercises/{id}/played` | 是 | `listening.py` | 显式记录练习或指定例句已听状态 |
 
 ---
 
@@ -519,3 +538,229 @@ cors:
 | `auth_sessions` | 认证会话：user_id, session_id, expires_at, created_at |
 | `sessions` | 学习会话：user_id, module, title, created_at, updated_at |
 | `messages` | 对话消息：session_id, role, content, created_at |
+| `user_words` | 听力生词本：user_id, word, norm_word, term_key, personal_meaning, meaning_source, is_public。公共释义和原形按 term_key 从只读索引读取。 |
+| `listening_materials` | 听力练习素材池：scope (public/user), owner_user_id, mode, level, rule_version, target_key, content_json, content_hash。 |
+| `listening_exercises` | 听力个人练习：user_id, mode, level, scope, target_key, targets_snapshot_json, material_ids_json, segments_json, items_json, answers_json, revealed_item_ids_json, results_json, is_current。 |
+| `listening_material_history` | 用户已分配素材记录：user_id, material_id, played_at，用于换题优先未分配与已听状态追踪。 |
+| `audio_assets` | 音频元数据缓存：scope, owner_user_id, synthesis_key (UNIQUE), status, object_key, mime_type, audio_format, model, voice, speed, byte_size, error_message。音频文件持久化在非公开目录 `CET_AUDIO_DIR`。 |
+
+---
+
+## 6. 听力生词本接口（P1）
+
+### 6.1 配置与词库准备
+
+- 环境变量 `CET_DICTIONARY_PATH`：只读 ECDICT SQLite 索引路径，本地默认为 `<repo_root>/data/dictionary/ecdict.sqlite`（Docker 中挂载为 `/app/dictionary/ecdict.sqlite`）。
+- 索引构建命令（在项目根目录执行）：
+  ```bash
+  python3 backend/scripts/build_ecdict.py
+  ```
+  脚本会校验固定 CSV SHA-256（`d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc`），生成 `data/dictionary/ecdict.sqlite` 并复制上游 `LICENSE`。
+
+### 6.2 搜索词条
+
+`GET /listening/terms?q=...`
+
+- **成功响应 (200)**：`{ "items": [{ "word": "deposit", "meaning": "...", "lemma": null, "tag": "cet4 cet6" }] }`
+- **词典不可用 (503)**：`{ "error_code": "DICTIONARY_UNAVAILABLE", "message": "词典索引暂时不可用，请稍后重试。" }`
+
+### 6.3 生词本列表
+
+`GET /listening/words`
+
+- **成功响应 (200)**：`{ "items": [{ "id": 1, "word": "deposited", "dictionary_meaning": "...", "personal_meaning": null, "meaning_source": "dictionary", "is_public": true, "lemma": "deposit" }] }`
+
+### 6.4 收藏生词
+
+`POST /listening/words`
+
+- **请求体**：`{ "word": "deposited", "personal_meaning"?: "..." }`
+- **成功响应 (201 / 200)**：`{ "item": { ... }, "created": true }`（同账号忽略大小写及多余空白去重，已存在时返回 `created: false`）
+- **词典不可用 (503)**：`{ "error_code": "DICTIONARY_UNAVAILABLE", "message": "..." }`（不降级为未收录）
+
+### 6.5 更新个人释义
+
+`PATCH /listening/words/{id}`
+
+- **请求体**：`{ "personal_meaning": "..." }`
+- **成功响应 (200)**：`{ "item": { ... } }`
+
+### 6.6 移除生词
+
+`DELETE /listening/words/{id}`
+
+- **成功响应 (204)**：无响应体
+
+### 6.7 生成 AI 参考释义（仅未收录词）
+
+`POST /listening/words/{id}/ai-meaning`
+
+- **成功响应 (200)**：`{ "item": { ..., "meaning_source": "ai" } }`
+- **公共词拒绝 (400)**：`{ "error_code": "AI_MEANING_UNLISTED_ONLY", "message": "公共词库已收录该词，仅未收录词支持生成 AI 参考释义。" }`
+- **模型失败 (502)**：`{ "error_code": "AI_MEANING_FAILED", "message": "生成参考释义失败，请稍后重试。" }`（保留原有词条与释义）
+
+---
+
+## 7. 听力文本练习接口（P2）
+
+以下接口均需登录认证（未登录返回 `401 UNAUTHORIZED`），且仅操作当前用户自己的生词与练习。
+
+### 7.1 统一练习对象结构
+
+```json
+{
+  "exercise": {
+    "id": 1,
+    "mode": "cloze",
+    "level": "CET4",
+    "segments": [
+      { "type": "text", "text": "Our " },
+      { "type": "blank", "id": 1 },
+      { "type": "text", "text": " covers the trip." }
+    ],
+    "items": [],
+    "answers": { "1": "budget" },
+    "results": null
+  }
+}
+```
+
+- `cloze` 模式：`segments` 为有序文本/空位片段（**空位不含答案**），`items` 为 `[]`。
+- `examples` 模式：`segments` 为 `[]`，`items` 为 `{ "id": number, "transcript"?: string }[]`；未揭晓时不含 `transcript` 字段。
+- `results`：未核对或重做后为 `null`；核对后为 `Record<string, { "correct": boolean, "answer": string }>`。
+
+### 7.2 生成或复用练习
+
+`POST /listening/exercises`
+
+- **请求体**：
+  ```json
+  {
+    "mode": "cloze",
+    "level": "CET4",
+    "selection": "auto",
+    "word_ids": [1, 2],
+    "use_personal": false
+  }
+  ```
+- **选词与范围规则**：
+  - `manual`：`cloze` 需 2–6 个属于本人的生词，`examples` 需 1 个。
+  - `auto`：空词本返回 `400 EMPTY_NOTEBOOK`；仅有 1 个词时自动转为 `examples`；2–5 个词全选；超过 5 个随机选 5 个。
+  - 共享范围由服务端根据词条来源与实际使用的释义自动决定：含未收录词或使用个人释义时为私有池，全部为公共词典释义时才可复用公共池。
+- **成功响应 (201)**：`{ "exercise": { ... } }`
+- **错误响应**：`400 INVALID_MODE / INVALID_LEVEL / INVALID_SELECTION / INVALID_WORD_IDS / INVALID_WORD_COUNT / EMPTY_NOTEBOOK`，`404 WORD_NOT_FOUND`，`503 DICTIONARY_UNAVAILABLE`，`502 GENERATION_FAILED`
+
+### 7.3 获取当前练习
+
+`GET /listening/exercises/current`
+
+- **成功响应 (200)**：`{ "exercise": { ... } }` 或无进行中练习时 `{ "exercise": null }`（会恢复草稿 `answers`、核对结果 `results` 及已揭晓的 `transcript`）。
+
+### 7.4 同组换题
+
+`POST /listening/exercises/{id}/next`
+
+- **说明**：沿用原练习的目标词快照、难度与实际释义，优先分配本人未分配过的同组素材；不足时仅补生成缺失部分。原词被删除后仍可正常换题。
+- **成功响应 (200)**：`{ "exercise": { ... } }`
+- **错误响应**：`404 EXERCISE_NOT_FOUND`，`502 GENERATION_FAILED`
+
+### 7.5 保存作答草稿
+
+`PATCH /listening/exercises/{id}/draft`
+
+- **请求体**：`{ "answers": { "1": "deposit" } }`
+- **成功响应 (200)**：`{ "exercise": { ... } }`
+- **错误响应**：`400 INVALID_ANSWERS / INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND`，`409 EXERCISE_ALREADY_CHECKED`（仅未核对的 `cloze` 练习可保存草稿）
+
+### 7.6 提交核对
+
+`POST /listening/exercises/{id}/check`
+
+- **请求体**：`{ "answers": { "1": "  DEPOSIT " } }`
+- **判分规则**：忽略大小写及多余空白，精确匹配目标词形。
+- **成功响应 (200)**：`{ "exercise": { ..., "results": { "1": { "correct": true, "answer": "deposit" } } } }`
+- **错误响应**：`400 INVALID_ANSWERS / INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND`
+
+### 7.7 清空重做
+
+`POST /listening/exercises/{id}/reset`
+
+- **说明**：清空 `answers` 与 `results`（不重新出题）。
+- **成功响应 (200)**：`{ "exercise": { ..., "answers": {}, "results": null } }`
+- **错误响应**：`400 INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND`
+
+### 7.8 逐句揭晓原文
+
+`POST /listening/exercises/{id}/reveal/{item_id}`
+
+- **成功响应 (200)**：`{ "id": 2, "transcript": "..." }`（仅返回该句原文；之后调用 `GET /listening/exercises/current` 可恢复已揭晓项）。
+- **错误响应**：`404 EXERCISE_NOT_FOUND / ITEM_NOT_FOUND`
+
+---
+
+## 8. 听力音频按需合成与播放接口（P3）
+
+以下接口均需登录认证（未登录返回 `401 UNAUTHORIZED`），并严格校验练习归属（非本人练习统一返回 `404 EXERCISE_NOT_FOUND`）。音频响应均携带 `Cache-Control: private, no-store`，且严禁在响应体或响应头中返回原文或答案。
+
+### 8.1 准备段落听写整段音频
+
+`POST /listening/exercises/{id}/audio`
+
+- **适用模式**：仅 `mode == "cloze"`（否则返回 `400 INVALID_EXERCISE_MODE`）。
+- **说明**：按 `(scope, owner_user_id, 完整原文, model, voice, speed, format)` 计算唯一合成键；命中本地缓存时零新增 TTS 调用，未命中时执行并发去重（single-flight）并原子写入本地非公开目录。
+- **成功响应 (200)**：
+  ```json
+  {
+    "status": "ready",
+    "audio_url": "/listening/exercises/1/audio",
+    "mime_type": "audio/mpeg",
+    "byte_size": 12345,
+    "cached": false
+  }
+  ```
+- **错误响应**：`400 INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND`，`503 TTS_NOT_CONFIGURED`，`502 TTS_SYNTHESIS_FAILED`
+
+### 8.2 流式播放段落听写整段音频
+
+`GET /listening/exercises/{id}/audio`
+
+- **适用模式**：仅 `mode == "cloze"`。
+- **说明**：若尚未就绪则按需合成；支持 HTTP Range 条件请求，成功返回时自动更新本人 `listening_material_history.played_at`。
+- **成功响应 (200 / 206)**：音频二进制流（`audio/mpeg` 或 `audio/wav`）+ `Cache-Control: private, no-store`。
+- **错误响应**：`400 INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND`，`503 TTS_NOT_CONFIGURED`，`502 TTS_SYNTHESIS_FAILED`
+
+### 8.3 准备精听单句音频
+
+`POST /listening/exercises/{id}/items/{item_id}/audio`
+
+- **适用模式**：仅 `mode == "examples"` 且 `item_id` 存在（否则 `400 INVALID_EXERCISE_MODE` 或 `404 ITEM_NOT_FOUND`）。
+- **说明**：仅按需合成或复用该句音频，不影响同组其他例句，也不会自动揭晓该句原文。
+- **成功响应 (200)**：
+  ```json
+  {
+    "status": "ready",
+    "item_id": 1,
+    "audio_url": "/listening/exercises/1/items/1/audio",
+    "mime_type": "audio/mpeg",
+    "byte_size": 4567,
+    "cached": true
+  }
+  ```
+- **错误响应**：`400 INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND / ITEM_NOT_FOUND`，`503 TTS_NOT_CONFIGURED`，`502 TTS_SYNTHESIS_FAILED`
+
+### 8.4 流式播放精听单句音频
+
+`GET /listening/exercises/{id}/items/{item_id}/audio`
+
+- **适用模式**：仅 `mode == "examples"` 且 `item_id` 存在。
+- **说明**：流式返回该句音频（支持 Range），不揭晓原文，成功返回时更新该句对应 `material_id` 的 `played_at`。
+- **成功响应 (200 / 206)**：音频二进制流 + `Cache-Control: private, no-store`。
+- **错误响应**：`400 INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND / ITEM_NOT_FOUND`，`503 TTS_NOT_CONFIGURED`，`502 TTS_SYNTHESIS_FAILED`
+
+### 8.5 显式记录已听状态
+
+`POST /listening/exercises/{id}/played`
+
+- **请求体（可选）**：`{ "item_id": 1 }`（`examples` 模式可传 `item_id` 标记单句，省略时标记整题关联素材）。
+- **成功响应 (200)**：`{ "ok": true }`
+- **错误响应**：`400 INVALID_REQUEST / INVALID_EXERCISE_MODE`，`404 EXERCISE_NOT_FOUND / ITEM_NOT_FOUND`

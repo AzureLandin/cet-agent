@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     environment:
       CET_DB_PATH: ${CET_DB_PATH:-/app/data/cet_agent.db}
+      CET_DICTIONARY_PATH: /app/dictionary/ecdict.sqlite
       CET_ADMIN_USERNAMES: ${CET_ADMIN_USERNAMES:-}
       CET_MINERU_API_KEY: ${CET_MINERU_API_KEY:-}
       CET_MINERU_BASE_URL: ${CET_MINERU_BASE_URL:-https://mineru.net/api/v4}
@@ -16,9 +17,19 @@ services:
       CET_COOKIE_SECURE: ${CET_COOKIE_SECURE:-false}
       CET_AUTH_SESSION_CLEANUP_PROBABILITY: ${CET_AUTH_SESSION_CLEANUP_PROBABILITY:-0.01}
       CET_CORS_ALLOWED_ORIGINS: ${CET_CORS_ALLOWED_ORIGINS:-http://localhost:8080}
+      CET_AUDIO_DIR: ${CET_AUDIO_DIR:-/app/audio}
+      CET_MIMO_API_KEY: ${CET_MIMO_API_KEY:-}
+      CET_MIMO_BASE_URL: ${CET_MIMO_BASE_URL:-https://api.xiaomimimo.com/v1}
+      CET_MIMO_TTS_MODEL: ${CET_MIMO_TTS_MODEL:-mimo-v2.5-tts}
+      CET_MIMO_TTS_VOICE: ${CET_MIMO_TTS_VOICE:-mimo_default}
+      CET_MIMO_TTS_FORMAT: ${CET_MIMO_TTS_FORMAT:-mp3}
+      CET_MIMO_TTS_SPEED: ${CET_MIMO_TTS_SPEED:-1.0}
+      CET_MIMO_TTS_TIMEOUT: ${CET_MIMO_TTS_TIMEOUT:-60.0}
     volumes:
       - backend_data:/app/data
+      - ${CET_DICTIONARY_HOST_DIR:-./data/dictionary}:/app/dictionary:ro
       - backend_uploads:/app/uploads
+      - backend_audio:/app/audio
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
       interval: 30s
@@ -56,3 +67,4 @@ services:
 volumes:
   backend_data:
   backend_uploads:
+  backend_audio:

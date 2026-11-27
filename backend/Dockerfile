@@ -10,7 +10,7 @@ COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./
-RUN mkdir -p /app/data /app/uploads/avatars /app/uploads/papers
+RUN mkdir -p /app/data /app/uploads/avatars /app/uploads/papers /app/audio /app/dictionary
 
 EXPOSE 5000
 
