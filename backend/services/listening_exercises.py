@@ -9,7 +9,7 @@ from typing import Any
 from db import DB
 from services.dictionary import DictionaryService, DictionaryUnavailableError, normalize_word
 
-RULE_VERSION = 1
+RULE_VERSION = 2
 EXAMPLES_COUNT = 3
 CLOZE_MIN_WORDS = 2
 CLOZE_MAX_WORDS = 6
@@ -133,22 +133,38 @@ def _extract_json_payload(raw: str) -> dict[str, Any] | None:
     return None
 
 
-def _parse_cloze_response(raw: str) -> str:
+def _clean_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.strip().split())
+
+
+def translation_leaks_targets(translation: str, targets: list[dict]) -> list[str]:
+    return [t["word"] for t in targets if sentence_matches_word(translation, t["word"])]
+
+
+def _parse_cloze_response(raw: str) -> tuple[str, str]:
     payload = _extract_json_payload(raw)
     if payload is not None:
+        paragraph = ""
         for key in ("paragraph", "text", "passage", "content"):
-            val = payload.get(key)
-            if isinstance(val, str) and val.strip():
-                return " ".join(val.strip().split())
-    cleaned = (raw or "").strip()
-    if cleaned and not cleaned.startswith("{"):
-        return " ".join(cleaned.split())
-    return ""
+            val = _clean_text(payload.get(key))
+            if val:
+                paragraph = val
+                break
+        translation = ""
+        for key in ("translation", "zh", "chinese", "meaning"):
+            val = _clean_text(payload.get(key))
+            if val:
+                translation = val
+                break
+        return paragraph, translation
+    return "", ""
 
 
-def _parse_examples_response(raw: str) -> list[str]:
+def _parse_examples_response(raw: str) -> list[tuple[str, str]]:
     payload = _extract_json_payload(raw)
-    candidates: list[str] = []
+    candidates: list[tuple[str, str]] = []
     if payload is not None:
         raw_list = payload.get("sentences")
         if raw_list is None:
@@ -158,11 +174,17 @@ def _parse_examples_response(raw: str) -> list[str]:
         if isinstance(raw_list, list):
             for entry in raw_list:
                 if isinstance(entry, str) and entry.strip():
-                    candidates.append(" ".join(entry.strip().split()))
+                    candidates.append((_clean_text(entry), ""))
                 elif isinstance(entry, dict):
-                    txt = entry.get("transcript") or entry.get("sentence") or entry.get("text")
-                    if isinstance(txt, str) and txt.strip():
-                        candidates.append(" ".join(txt.strip().split()))
+                    txt = _clean_text(entry.get("text") or entry.get("transcript") or entry.get("sentence"))
+                    trans = _clean_text(
+                        entry.get("translation")
+                        or entry.get("zh")
+                        or entry.get("chinese")
+                        or entry.get("meaning")
+                    )
+                    if txt:
+                        candidates.append((txt, trans))
     return candidates
 
 
@@ -273,15 +295,17 @@ def _generate_cloze_material(
     target_desc = _format_target_descriptions(targets)
     system_prompt = (
         f"You are an English listening material writer for {level} students. "
-        "Write one natural, coherent English paragraph suitable for listening dictation. "
+        "Write one natural, coherent English paragraph suitable for listening dictation, "
+        "and provide an accurate, natural Simplified Chinese translation of the full paragraph. "
         "Every target word/phrase MUST appear in its exact given form as a standalone word or phrase "
         "(do not inflect or embed inside another word). "
-        'Return JSON only: {"paragraph": "..."}.'
+        "The Chinese translation MUST be in Chinese only and MUST NOT contain any of the English target words or phrases. "
+        'Return JSON only: {"paragraph": "...", "translation": "..."}.'
     )
     user_prompt = (
         f"Level: {level}\n"
         f"Target words/phrases (all must be included in exact form):\n{target_desc}\n"
-        "Write 2 to 4 natural sentences forming one paragraph."
+        "Write 2 to 4 natural sentences forming one paragraph, plus its Simplified Chinese translation."
     )
 
     last_error = ""
@@ -297,7 +321,8 @@ def _generate_cloze_material(
                     "content": (
                         f"The previous output was rejected: {last_error}. "
                         "Please regenerate a fresh paragraph that strictly includes every exact target word/phrase "
-                        "with non-overlapping positions."
+                        "with non-overlapping positions, and a non-empty Simplified Chinese translation that does not "
+                        "contain any English target words or phrases."
                     ),
                 }
             )
@@ -307,9 +332,16 @@ def _generate_cloze_material(
             last_error = f"Model call failed: {exc}"
             continue
 
-        paragraph = _parse_cloze_response(raw)
+        paragraph, translation = _parse_cloze_response(raw)
         if not paragraph:
             last_error = "Empty paragraph"
+            continue
+        if not translation:
+            last_error = "Missing Chinese translation"
+            continue
+        leaked_in_translation = translation_leaks_targets(translation, targets)
+        if leaked_in_translation:
+            last_error = f"Chinese translation leaked English target words: {', '.join(leaked_in_translation)}"
             continue
 
         c_hash = compute_content_hash(paragraph)
@@ -324,11 +356,12 @@ def _generate_cloze_material(
 
         return {
             "content_json": json.dumps(
-                {"segments": segments, "full_text": paragraph},
+                {"segments": segments, "full_text": paragraph, "translation": translation},
                 ensure_ascii=False,
             ),
             "content_hash": c_hash,
             "segments": segments,
+            "translation": translation,
         }
 
     raise GenerationFailedError(last_error or "Failed to generate valid cloze paragraph")
@@ -347,9 +380,11 @@ def _generate_example_materials(
     target_desc = _format_target_descriptions([target])
     system_prompt = (
         f"You are an English listening material writer for {level} students. "
-        "Write distinct, natural English sentences in different everyday/academic contexts. "
-        "Each sentence MUST contain the exact target word/phrase as a standalone word or phrase. "
-        'Return JSON only: {"sentences": ["...", ...]}.'
+        "Write distinct, natural English sentences in different everyday/academic contexts, "
+        "each paired with a natural Simplified Chinese translation. "
+        "Each English sentence MUST contain the exact target word/phrase as a standalone word or phrase. "
+        "Each Chinese translation MUST be in Chinese only and MUST NOT contain the English target word/phrase. "
+        'Return JSON only: {"sentences": [{"text": "...", "translation": "..."}, ...]}.'
     )
 
     accepted: list[dict] = []
@@ -366,12 +401,16 @@ def _generate_example_materials(
         if avoid_list:
             extra += "\nDo not repeat these sentences:\n" + "\n".join(f"- {s}" for s in avoid_list)
         if attempt == 1 and last_error:
-            extra += f"\nPrevious batch had issues ({last_error}). Please provide {remaining} valid distinct sentence(s)."
+            extra += (
+                f"\nPrevious batch had issues ({last_error}). "
+                f"Please provide {remaining} valid distinct sentence(s) with non-empty Simplified Chinese translations "
+                "that do not contain the English target word/phrase."
+            )
 
         user_prompt = (
             f"Level: {level}\n"
             f"Target word/phrase:\n{target_desc}\n"
-            f"Generate {remaining} distinct sentence(s).{extra}"
+            f"Generate {remaining} distinct sentence(s) with Chinese translations.{extra}"
         )
         messages = [
             {"role": "system", "content": system_prompt},
@@ -390,11 +429,17 @@ def _generate_example_materials(
             continue
 
         reasons: list[str] = []
-        for sentence in candidates:
+        for sentence, translation in candidates:
             if len(accepted) >= needed:
                 break
             if not sentence_matches_word(sentence, target["word"]):
                 reasons.append(f"missing exact word '{target['word']}'")
+                continue
+            if not translation:
+                reasons.append("missing Chinese translation")
+                continue
+            if sentence_matches_word(translation, target["word"]):
+                reasons.append(f"translation leaked target word '{target['word']}'")
                 continue
             c_hash = compute_content_hash(sentence)
             if c_hash in seen_hashes:
@@ -404,8 +449,9 @@ def _generate_example_materials(
             accepted.append(
                 {
                     "transcript": sentence,
+                    "translation": translation,
                     "content_json": json.dumps(
-                        {"transcript": sentence, "word": target["word"]},
+                        {"transcript": sentence, "word": target["word"], "translation": translation},
                         ensure_ascii=False,
                     ),
                     "content_hash": c_hash,
@@ -509,7 +555,7 @@ def _acquire_cloze_material(
     target_key: str,
     targets: list[dict],
     exclude_material_ids: set[int] | None = None,
-) -> tuple[int, list[dict]]:
+) -> tuple[int, list[dict], str | None]:
     pool = _fetch_pool_materials(db, scope, owner_user_id, "cloze", level, target_key)
     seen_ids = _fetch_user_seen_material_ids(db, user_id)
     if exclude_material_ids:
@@ -519,7 +565,7 @@ def _acquire_cloze_material(
     if unseen:
         chosen = unseen[0]
         content = json.loads(chosen["content_json"])
-        return int(chosen["id"]), content["segments"]
+        return int(chosen["id"]), content["segments"], content.get("translation")
 
     existing_hashes = {m["content_hash"] for m in pool}
     generated = _generate_cloze_material(model_client, targets, level, existing_hashes)
@@ -533,7 +579,7 @@ def _acquire_cloze_material(
         generated["content_json"],
         generated["content_hash"],
     )
-    return material_id, generated["segments"]
+    return material_id, generated["segments"], generated["translation"]
 
 
 def _acquire_examples_materials(
@@ -585,7 +631,14 @@ def _acquire_examples_materials(
     for idx, mat in enumerate(chosen_materials, start=1):
         material_ids.append(int(mat["id"]))
         content = json.loads(mat["content_json"])
-        items.append({"id": idx, "material_id": int(mat["id"]), "transcript": content["transcript"]})
+        items.append(
+            {
+                "id": idx,
+                "material_id": int(mat["id"]),
+                "transcript": content["transcript"],
+                "translation": content.get("translation"),
+            }
+        )
 
     return material_ids, items
 
@@ -601,6 +654,7 @@ def _create_exercise_record(
     material_ids: list[int],
     segments: list[dict],
     items: list[dict],
+    translation: str | None = None,
 ) -> dict:
     with db.transaction() as cur:
         cur.execute(
@@ -612,9 +666,10 @@ def _create_exercise_record(
             INSERT INTO listening_exercises (
                 user_id, mode, level, scope, rule_version, target_key,
                 targets_snapshot_json, material_ids_json, segments_json, items_json,
-                answers_json, revealed_item_ids_json, results_json, is_current
+                answers_json, revealed_item_ids_json, revealed_translation_ids_json,
+                translation, translation_revealed, results_json, is_current
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '[]', NULL, 1)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '[]', '[]', ?, 0, NULL, 1)
             """,
             (
                 user_id,
@@ -627,6 +682,7 @@ def _create_exercise_record(
                 json.dumps(material_ids),
                 json.dumps(segments, ensure_ascii=False),
                 json.dumps(items, ensure_ascii=False),
+                translation,
             ),
         )
         exercise_id = cur.lastrowid
@@ -653,8 +709,11 @@ def serialize_exercise(row: dict) -> dict:
     raw_items = json.loads(row.get("items_json") or "[]")
     answers = json.loads(row.get("answers_json") or "{}")
     revealed_ids = set(json.loads(row.get("revealed_item_ids_json") or "[]"))
+    revealed_translation_ids = set(json.loads(row.get("revealed_translation_ids_json") or "[]"))
     raw_results = row.get("results_json")
     results = json.loads(raw_results) if raw_results is not None else None
+    raw_translation = (row.get("translation") or "").strip() or None
+    translation_revealed = bool(row.get("translation_revealed"))
 
     public_segments: list[dict] = []
     if mode == "cloze":
@@ -668,12 +727,18 @@ def serialize_exercise(row: dict) -> dict:
     public_items: list[dict] = []
     if mode == "examples":
         for item in raw_items:
-            entry: dict[str, Any] = {"id": item["id"]}
+            item_translation = (item.get("translation") or "").strip() or None
+            entry: dict[str, Any] = {
+                "id": item["id"],
+                "has_translation": bool(item_translation),
+            }
             if item["id"] in revealed_ids:
                 entry["transcript"] = item["transcript"]
+            if item_translation and item["id"] in revealed_translation_ids:
+                entry["translation"] = item_translation
             public_items.append(entry)
 
-    return {
+    payload: dict[str, Any] = {
         "id": row["id"],
         "mode": mode,
         "level": row["level"],
@@ -681,7 +746,11 @@ def serialize_exercise(row: dict) -> dict:
         "items": public_items,
         "answers": answers,
         "results": results,
+        "has_translation": bool(raw_translation) if mode == "cloze" else False,
     }
+    if mode == "cloze" and raw_translation and translation_revealed:
+        payload["translation"] = raw_translation
+    return payload
 
 
 def select_words_for_exercise(
@@ -771,8 +840,9 @@ def create_exercise(
         raise
 
     owner_user_id = user_id if scope == "user" else None
+    translation: str | None = None
     if effective_mode == "cloze":
-        mat_id, segments = _acquire_cloze_material(
+        mat_id, segments, translation = _acquire_cloze_material(
             db, model_client, user_id, scope, owner_user_id, level, target_key, targets
         )
         material_ids = [mat_id]
@@ -784,7 +854,17 @@ def create_exercise(
         segments = []
 
     row = _create_exercise_record(
-        db, user_id, effective_mode, level, scope, target_key, targets, material_ids, segments, items
+        db,
+        user_id,
+        effective_mode,
+        level,
+        scope,
+        target_key,
+        targets,
+        material_ids,
+        segments,
+        items,
+        translation=translation,
     )
     return serialize_exercise(row)
 
@@ -826,8 +906,9 @@ def next_exercise(
     prev_material_ids = {int(mid) for mid in json.loads(row["material_ids_json"])}
     owner_user_id = user_id if scope == "user" else None
 
+    translation: str | None = None
     if mode == "cloze":
-        mat_id, segments = _acquire_cloze_material(
+        mat_id, segments, translation = _acquire_cloze_material(
             db,
             model_client,
             user_id,
@@ -855,7 +936,17 @@ def next_exercise(
         segments = []
 
     new_row = _create_exercise_record(
-        db, user_id, mode, level, scope, target_key, targets, material_ids, segments, items
+        db,
+        user_id,
+        mode,
+        level,
+        scope,
+        target_key,
+        targets,
+        material_ids,
+        segments,
+        items,
+        translation=translation,
     )
     return serialize_exercise(new_row)
 
@@ -974,7 +1065,7 @@ def reset_exercise(
     db.execute(
         """
         UPDATE listening_exercises
-        SET answers_json = '{}', results_json = NULL, updated_at = CURRENT_TIMESTAMP
+        SET answers_json = '{}', results_json = NULL, translation_revealed = 0, updated_at = CURRENT_TIMESTAMP
         WHERE id = ? AND user_id = ?
         """,
         (exercise_id, user_id),
@@ -985,6 +1076,38 @@ def reset_exercise(
     )
     assert updated is not None
     return serialize_exercise(updated)
+
+
+def reveal_exercise_translation(
+    db: DB,
+    user_id: int,
+    exercise_id: int,
+) -> dict:
+    row = db.fetchone(
+        "SELECT * FROM listening_exercises WHERE id = ? AND user_id = ?",
+        (exercise_id, user_id),
+    )
+    if not row:
+        raise ExerciseValidationError("EXERCISE_NOT_FOUND", "练习不存在或无权访问。", status_code=404)
+
+    if row["mode"] != "cloze":
+        raise ExerciseValidationError("INVALID_EXERCISE_MODE", "仅多词段落听写支持展开整段中文翻译。", status_code=400)
+
+    translation = (row.get("translation") or "").strip()
+    if not translation:
+        raise ExerciseValidationError("TRANSLATION_NOT_FOUND", "当前练习暂无中文翻译。", status_code=404)
+
+    if not row.get("translation_revealed"):
+        db.execute(
+            """
+            UPDATE listening_exercises
+            SET translation_revealed = 1, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND user_id = ?
+            """,
+            (exercise_id, user_id),
+        )
+
+    return {"translation": translation}
 
 
 def reveal_exercise_item(
@@ -1021,3 +1144,215 @@ def reveal_exercise_item(
         )
 
     return {"id": target_item["id"], "transcript": target_item["transcript"]}
+
+
+def reveal_exercise_item_translation(
+    db: DB,
+    user_id: int,
+    exercise_id: int,
+    item_id: int,
+) -> dict:
+    row = db.fetchone(
+        "SELECT * FROM listening_exercises WHERE id = ? AND user_id = ?",
+        (exercise_id, user_id),
+    )
+    if not row:
+        raise ExerciseValidationError("EXERCISE_NOT_FOUND", "练习不存在或无权访问。", status_code=404)
+
+    if row["mode"] != "examples":
+        raise ExerciseValidationError("INVALID_EXERCISE_MODE", "仅例句精听支持逐句展开中文翻译。", status_code=400)
+
+    items = json.loads(row.get("items_json") or "[]")
+    target_item = next((item for item in items if item["id"] == item_id), None)
+    if target_item is None:
+        raise ExerciseValidationError("ITEM_NOT_FOUND", "句子不存在。", status_code=404)
+
+    translation = (target_item.get("translation") or "").strip()
+    if not translation:
+        raise ExerciseValidationError("TRANSLATION_NOT_FOUND", "该例句暂无中文翻译。", status_code=404)
+
+    revealed_translation_ids = json.loads(row.get("revealed_translation_ids_json") or "[]")
+    if item_id not in revealed_translation_ids:
+        revealed_translation_ids.append(item_id)
+        db.execute(
+            """
+            UPDATE listening_exercises
+            SET revealed_translation_ids_json = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND user_id = ?
+            """,
+            (json.dumps(revealed_translation_ids), exercise_id, user_id),
+        )
+
+    return {"id": target_item["id"], "translation": translation}
+
+
+def _format_utc_iso(ts: str | None) -> str | None:
+    if not ts:
+        return None
+    cleaned = str(ts).strip()
+    if not cleaned:
+        return None
+    if "T" in cleaned or cleaned.endswith("Z") or "+" in cleaned:
+        return cleaned
+    return cleaned.replace(" ", "T") + "Z"
+
+
+def serialize_exercise_summary(row: dict) -> dict:
+    mode = row["mode"]
+    raw_targets = json.loads(row.get("targets_snapshot_json") or "[]")
+    raw_segments = json.loads(row.get("segments_json") or "[]")
+    raw_items = json.loads(row.get("items_json") or "[]")
+    answers = json.loads(row.get("answers_json") or "{}")
+    revealed_ids = set(json.loads(row.get("revealed_item_ids_json") or "[]"))
+    raw_results = row.get("results_json")
+    is_checked = raw_results is not None
+    results = json.loads(raw_results) if is_checked else None
+
+    raw_target_words = [
+        t["word"]
+        for t in raw_targets
+        if isinstance(t, dict) and isinstance(t.get("word"), str) and t["word"]
+    ]
+    if mode == "examples":
+        target_words: list[str] | None = raw_target_words
+    else:
+        target_words = raw_target_words if is_checked else None
+
+    if mode == "cloze":
+        blanks = [seg for seg in raw_segments if seg.get("type") == "blank"]
+        blank_count = len(blanks)
+        filled_count = sum(
+            1 for seg in blanks if (answers.get(str(seg.get("id"))) or "").strip()
+        )
+        correct_count = (
+            sum(1 for r in results.values() if isinstance(r, dict) and r.get("correct"))
+            if isinstance(results, dict)
+            else None
+        )
+        item_count = 0
+        revealed_count = 0
+        has_translation = bool((row.get("translation") or "").strip())
+        status = "checked" if is_checked else "in_progress"
+    else:
+        blank_count = 0
+        filled_count = 0
+        correct_count = None
+        item_count = len(raw_items)
+        revealed_count = sum(1 for it in raw_items if it.get("id") in revealed_ids)
+        has_translation = any(bool((it.get("translation") or "").strip()) for it in raw_items)
+        status = "examples"
+
+    return {
+        "id": row["id"],
+        "mode": mode,
+        "level": row["level"],
+        "status": status,
+        "word_count": len(raw_target_words),
+        "target_words": target_words,
+        "blank_count": blank_count,
+        "filled_count": filled_count,
+        "correct_count": correct_count,
+        "item_count": item_count,
+        "revealed_count": revealed_count,
+        "has_translation": has_translation,
+        "is_current": bool(row.get("is_current")),
+        "created_at": _format_utc_iso(row.get("created_at")),
+        "updated_at": _format_utc_iso(row.get("updated_at")),
+    }
+
+
+def get_exercise_summary_by_id(db: DB, user_id: int, exercise_id: int) -> dict | None:
+    row = db.fetchone(
+        "SELECT * FROM listening_exercises WHERE id = ? AND user_id = ?",
+        (exercise_id, user_id),
+    )
+    if not row:
+        return None
+    return serialize_exercise_summary(row)
+
+
+def list_exercises(
+    db: DB,
+    user_id: int,
+    mode: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> dict:
+    if mode is not None and mode not in ("all", "cloze", "examples"):
+        raise ExerciseValidationError("INVALID_MODE", "练习模式筛选必须为 all、cloze 或 examples。", 400)
+    if limit < 1 or limit > 100:
+        raise ExerciseValidationError("INVALID_PAGINATION", "limit 必须在 1 到 100 之间。", 400)
+    if offset < 0:
+        raise ExerciseValidationError("INVALID_PAGINATION", "offset 不能为负数。", 400)
+
+    where_sql = "WHERE user_id = ?"
+    params: list[Any] = [user_id]
+    if mode in ("cloze", "examples"):
+        where_sql += " AND mode = ?"
+        params.append(mode)
+
+    count_row = db.fetchone(
+        f"SELECT COUNT(*) AS total FROM listening_exercises {where_sql}",
+        params,
+    )
+    total = int(count_row["total"]) if count_row else 0
+
+    rows = db.fetchall(
+        f"""
+        SELECT *
+        FROM listening_exercises
+        {where_sql}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ? OFFSET ?
+        """,
+        [*params, limit, offset],
+    )
+    items = [serialize_exercise_summary(r) for r in rows]
+    return {
+        "items": items,
+        "total": total,
+        "has_more": offset + len(items) < total,
+    }
+
+
+def get_exercise_detail(db: DB, user_id: int, exercise_id: int) -> tuple[dict, dict]:
+    row = db.fetchone(
+        "SELECT * FROM listening_exercises WHERE id = ? AND user_id = ?",
+        (exercise_id, user_id),
+    )
+    if not row:
+        raise ExerciseValidationError("EXERCISE_NOT_FOUND", "练习不存在或无权访问。", status_code=404)
+    return serialize_exercise(row), serialize_exercise_summary(row)
+
+
+def delete_exercise(db: DB, user_id: int, exercise_id: int) -> None:
+    row = db.fetchone(
+        "SELECT id, is_current FROM listening_exercises WHERE id = ? AND user_id = ?",
+        (exercise_id, user_id),
+    )
+    if not row:
+        raise ExerciseValidationError("EXERCISE_NOT_FOUND", "练习不存在或无权访问。", status_code=404)
+
+    was_current = bool(row.get("is_current"))
+    with db.transaction() as cur:
+        cur.execute(
+            "DELETE FROM listening_exercises WHERE id = ? AND user_id = ?",
+            (exercise_id, user_id),
+        )
+        if was_current:
+            cur.execute(
+                """
+                SELECT id
+                FROM listening_exercises
+                WHERE user_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (user_id,),
+            )
+            latest = cur.fetchone()
+            if latest:
+                cur.execute(
+                    "UPDATE listening_exercises SET is_current = 1 WHERE id = ? AND user_id = ?",
+                    (latest["id"], user_id),
+                )

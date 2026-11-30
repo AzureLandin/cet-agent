@@ -101,6 +101,15 @@ def create_app():
     _ensure_column(db, "sessions", "active_question_id", "INTEGER REFERENCES questions(id) ON DELETE SET NULL")
     _ensure_column(db, "sessions", "draft_answer_json", "TEXT")
     _ensure_column(db, "listening_material_history", "played_at", "TIMESTAMP DEFAULT NULL")
+    _ensure_column(db, "listening_exercises", "translation", "TEXT DEFAULT NULL")
+    _ensure_column(db, "listening_exercises", "translation_revealed", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(db, "listening_exercises", "revealed_translation_ids_json", "TEXT NOT NULL DEFAULT '[]'")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listening_exercises_user_list ON listening_exercises(user_id, created_at DESC, id DESC)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listening_exercises_user_mode_list ON listening_exercises(user_id, mode, created_at DESC, id DESC)"
+    )
 
     seed_sample_questions(db)
 

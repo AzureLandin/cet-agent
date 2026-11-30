@@ -16,10 +16,16 @@ from services.listening_exercises import (
     GenerationFailedError,
     check_exercise,
     create_exercise,
+    delete_exercise,
     get_current_exercise,
+    get_exercise_detail,
+    get_exercise_summary_by_id,
+    list_exercises,
     next_exercise,
     reset_exercise,
     reveal_exercise_item,
+    reveal_exercise_item_translation,
+    reveal_exercise_translation,
     save_exercise_draft,
 )
 from services.mimo_tts import TTSSynthesisError, TTSUnavailableError
@@ -363,7 +369,46 @@ def create_listening_exercise():
             502,
         )
 
-    return jsonify(exercise=exercise), 201
+    summary = get_exercise_summary_by_id(g.db, g.user_id, exercise["id"])
+    return jsonify(exercise=exercise, summary=summary), 201
+
+
+@listening_bp.get("/exercises")
+def list_listening_exercises():
+    raw_mode = request.args.get("mode")
+    mode = raw_mode.strip() if isinstance(raw_mode, str) and raw_mode.strip() else None
+
+    raw_limit = request.args.get("limit", "20")
+    raw_offset = request.args.get("offset", "0")
+    try:
+        limit = int(raw_limit)
+        offset = int(raw_offset)
+    except ValueError:
+        return jsonify(error_code="INVALID_PAGINATION", message="limit 和 offset 必须为整数。"), 400
+
+    try:
+        result = list_exercises(g.db, g.user_id, mode=mode, limit=limit, offset=offset)
+    except ExerciseValidationError as exc:
+        return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
+    return jsonify(result)
+
+
+@listening_bp.get("/exercises/<int:exercise_id>")
+def get_listening_exercise(exercise_id: int):
+    try:
+        exercise, summary = get_exercise_detail(g.db, g.user_id, exercise_id)
+    except ExerciseValidationError as exc:
+        return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
+    return jsonify(exercise=exercise, summary=summary)
+
+
+@listening_bp.delete("/exercises/<int:exercise_id>")
+def delete_listening_exercise(exercise_id: int):
+    try:
+        delete_exercise(g.db, g.user_id, exercise_id)
+    except ExerciseValidationError as exc:
+        return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
+    return "", 204
 
 
 @listening_bp.get("/exercises/current")
@@ -391,7 +436,8 @@ def next_listening_exercise(exercise_id: int):
             ),
             502,
         )
-    return jsonify(exercise=exercise)
+    summary = get_exercise_summary_by_id(g.db, g.user_id, exercise["id"])
+    return jsonify(exercise=exercise, summary=summary)
 
 
 @listening_bp.patch("/exercises/<int:exercise_id>/draft")
@@ -405,7 +451,8 @@ def save_listening_exercise_draft(exercise_id: int):
         exercise = save_exercise_draft(g.db, g.user_id, exercise_id, answers)
     except ExerciseValidationError as exc:
         return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
-    return jsonify(exercise=exercise)
+    summary = get_exercise_summary_by_id(g.db, g.user_id, exercise["id"])
+    return jsonify(exercise=exercise, summary=summary)
 
 
 @listening_bp.post("/exercises/<int:exercise_id>/check")
@@ -419,7 +466,8 @@ def check_listening_exercise(exercise_id: int):
         exercise = check_exercise(g.db, g.user_id, exercise_id, answers)
     except ExerciseValidationError as exc:
         return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
-    return jsonify(exercise=exercise)
+    summary = get_exercise_summary_by_id(g.db, g.user_id, exercise["id"])
+    return jsonify(exercise=exercise, summary=summary)
 
 
 @listening_bp.post("/exercises/<int:exercise_id>/reset")
@@ -428,13 +476,32 @@ def reset_listening_exercise(exercise_id: int):
         exercise = reset_exercise(g.db, g.user_id, exercise_id)
     except ExerciseValidationError as exc:
         return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
-    return jsonify(exercise=exercise)
+    summary = get_exercise_summary_by_id(g.db, g.user_id, exercise["id"])
+    return jsonify(exercise=exercise, summary=summary)
+
+
+@listening_bp.post("/exercises/<int:exercise_id>/translation")
+def reveal_listening_exercise_translation(exercise_id: int):
+    try:
+        revealed = reveal_exercise_translation(g.db, g.user_id, exercise_id)
+    except ExerciseValidationError as exc:
+        return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
+    return jsonify(revealed)
 
 
 @listening_bp.post("/exercises/<int:exercise_id>/reveal/<int:item_id>")
 def reveal_listening_exercise_item(exercise_id: int, item_id: int):
     try:
         revealed = reveal_exercise_item(g.db, g.user_id, exercise_id, item_id)
+    except ExerciseValidationError as exc:
+        return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
+    return jsonify(revealed)
+
+
+@listening_bp.post("/exercises/<int:exercise_id>/reveal/<int:item_id>/translation")
+def reveal_listening_exercise_item_translation(exercise_id: int, item_id: int):
+    try:
+        revealed = reveal_exercise_item_translation(g.db, g.user_id, exercise_id, item_id)
     except ExerciseValidationError as exc:
         return jsonify(error_code=exc.error_code, message=exc.message), exc.status_code
     return jsonify(revealed)

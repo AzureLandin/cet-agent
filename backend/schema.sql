@@ -134,6 +134,9 @@ CREATE TABLE IF NOT EXISTS listening_exercises (
     items_json TEXT NOT NULL DEFAULT '[]',
     answers_json TEXT NOT NULL DEFAULT '{}',
     revealed_item_ids_json TEXT NOT NULL DEFAULT '[]',
+    revealed_translation_ids_json TEXT NOT NULL DEFAULT '[]',
+    translation TEXT DEFAULT NULL,
+    translation_revealed INTEGER NOT NULL DEFAULT 0,
     results_json TEXT DEFAULT NULL,
     is_current INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -181,5 +184,7 @@ CREATE INDEX IF NOT EXISTS idx_user_words_user_created ON user_words(user_id, cr
 CREATE INDEX IF NOT EXISTS idx_listening_materials_lookup ON listening_materials(scope, owner_user_id, mode, level, rule_version, target_key);
 CREATE INDEX IF NOT EXISTS idx_listening_materials_dedup ON listening_materials(scope, owner_user_id, mode, level, rule_version, target_key, content_hash);
 CREATE INDEX IF NOT EXISTS idx_listening_exercises_user_current ON listening_exercises(user_id, is_current, id DESC);
+CREATE INDEX IF NOT EXISTS idx_listening_exercises_user_list ON listening_exercises(user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_listening_exercises_user_mode_list ON listening_exercises(user_id, mode, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_listening_material_history_user ON listening_material_history(user_id, material_id);
 CREATE INDEX IF NOT EXISTS idx_audio_assets_scope_owner ON audio_assets(scope, owner_user_id);

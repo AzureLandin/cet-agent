@@ -255,12 +255,15 @@ class ListeningAudioTests(unittest.TestCase):
             if "distinct sentence" in user_msg.lower():
                 return {
                     "sentences": [
-                        "We deposit money at the bank.",
-                        "Please deposit your key here.",
-                        "She made a deposit today.",
+                        {"text": "We deposit money at the bank.", "translation": "我们在银行存钱。"},
+                        {"text": "Please deposit your key here.", "translation": "请把你的钥匙存放在这里。"},
+                        {"text": "She made a deposit today.", "translation": "她今天存入了一笔钱。"},
                     ]
                 }
-            return {"paragraph": "Our budget helps us deposit funds on campus."}
+            return {
+                "paragraph": "Our budget helps us deposit funds on campus.",
+                "translation": "我们的预算有助于在校园里存放资金。",
+            }
 
         return ScriptedModelClient(handler)
 
@@ -478,7 +481,12 @@ class ListeningAudioTests(unittest.TestCase):
 
     def test_public_pool_reuse_vs_private_scope_isolation(self):
         tts = FakeTTSClient()
-        mc = ScriptedModelClient(lambda i, m: {"paragraph": "Our budget helps us deposit funds on campus."})
+        mc = ScriptedModelClient(
+            lambda i, m: {
+                "paragraph": "Our budget helps us deposit funds on campus.",
+                "translation": "我们的预算有助于在校园里存放资金。",
+            }
+        )
         app = self._create_app(mc, tts_client=tts)
         c_a = app.test_client()
         c_b = app.test_client()
